@@ -1,0 +1,61 @@
+{
+  "name": "dsh-coding-next-preset",
+  "version": "0.7.0",
+  "description": "native-next coding mode over the host's native file and PowerShell tools, plus its prompt settings page.",
+  "type": "module",
+  "license": "MIT",
+  "author": "monta-6969",
+  "homepage": "https://github.com/monta-6969/dsh-coding-next-preset",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/monta-6969/dsh-coding-next-preset.git"
+  },
+  "bugs": {
+    "url": "https://github.com/monta-6969/dsh-coding-next-preset/issues"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "agent-preset",
+    "coding-agent"
+  ],
+  "engines": {
+    "dsh": ">=0.2.2-rc.1 <0.3.0-0"
+  },
+  "exports": {
+    "./client": "./client.js",
+    "./coding-surface.js": "./coding-surface.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./icon": "./icon.svg",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json",
+    "./prompts.js": "./prompts.js",
+    "./runtime-context-trim.js": "./runtime-context-trim.js",
+    ".": "./index.js"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "prompts.js",
+    "coding-surface.js",
+    "runtime-context-trim.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
+    }
+  }
+}
