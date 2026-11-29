@@ -1,6 +1,6 @@
 {
   "name": "dsh-coding-next-preset",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "native-next coding mode over the host's native file and PowerShell tools, plus its prompt settings page.",
   "type": "module",
   "license": "MIT",
