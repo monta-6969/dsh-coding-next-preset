@@ -37,6 +37,29 @@ function hostnameOf(authority) {
 }
 
 /**
+ * Host admission: ask `connection.requestRejection(req)` before our own fence.
+ *
+ * Why `isTrusted` alone is not enough: it only proves "loopback peer + Host header
+ * + same Origin", and it returns true when `Origin` is *absent* — which is exactly
+ * the shape of a non-browser client. Another process on this machine could POST to
+ * 127.0.0.1 and be let through, and these routes rewrite a preset's prompt.
+ *
+ * The host's own check knows who is allowed in (tokens, origin policy) and returns
+ * 401/403 to refuse, `undefined` to allow. Ask it first, then run our fence.
+ *
+ * When `connection` is unavailable (older host) this returns `undefined` and the
+ * plugin keeps its previous loopback-only behaviour, so nothing stops loading.
+ *
+ * @param {any} connection
+ * @param {import('node:http').IncomingMessage} request
+ * @returns {401 | 403 | undefined} `undefined` means this layer does not refuse
+ */
+function hostRejection(connection, request) {
+  if (!connection || typeof connection.requestRejection !== 'function') return undefined
+  return connection.requestRejection(request)
+}
+
+/**
  * Whether the request comes from this app's own page on loopback.
  * @param {import('node:http').IncomingMessage} request
  * @returns {boolean}
@@ -95,9 +118,10 @@ function sectionOf(row) {
 }
 
 export function apply(ctx) {
-  ctx.inject(['settings', 'webServer'], (scoped) => {
+  ctx.inject(['settings', 'webServer', 'connection'], (scoped) => {
     const settings = scoped.settings
     const webServer = scoped.webServer
+    const connection = scoped.connection
     if (settings === undefined || webServer === undefined) return
 
     try {
@@ -134,6 +158,12 @@ export function apply(ctx) {
           kind: 'exact',
           path: `${PREFIX}/${path}`,
           handler: async (request, response) => {
+            // The host's answer is final: a 401/403 goes straight back out.
+            const rejection = hostRejection(connection, request)
+            if (rejection !== undefined) {
+              writeJson(response, rejection, { ok: false, message: 'forbidden' })
+              return
+            }
             if (!isTrusted(request)) {
               writeJson(response, 403, { ok: false, message: 'forbidden' })
               return
