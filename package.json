@@ -1,6 +1,6 @@
 {
   "name": "dsh-coding-next-preset",
-  "version": "0.7.2",
+  "version": "0.7.3",
   "description": "native-next coding mode over the host's native file and PowerShell tools, plus its prompt settings page.",
   "type": "module",
   "license": "MIT",
@@ -33,6 +33,9 @@
     "./prompts.js": "./prompts.js",
     "./runtime-context-trim.js": "./runtime-context-trim.js",
     ".": "./index.js"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\""
   },
   "files": [
     "index.js",

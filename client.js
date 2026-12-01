@@ -476,7 +476,15 @@ window.__ModuleLoader__.load({
         setNote(null)
         if (saveTimer.current !== null) clearTimeout(saveTimer.current)
         saveTimer.current = setTimeout(async () => {
-          const payload = await call('compact/threshold', { threshold: next / 100 })
+          // sessionId **必须**带上：阈值是按预设分开存的，Host 要先拿这个会话
+          // 认出它属于哪个预设（compact-control.js 的 threshold() 第一句就是
+          // `agentOf(body?.sessionId)`）。少了它，那条路由只能回一句
+          // 「拿不到这个会话……阈值没有保存」——而滑条看起来还能拖。
+          //
+          // 这里以前漏了这一项，只在「独立压缩面板的浏览器模块没挂上、由这条
+          // 备用面板接管」时才暴露：主路径上 dsh-compact-panel 那边一直带着它，
+          // 所以两头各自看都没毛病，只有联测才复现。
+          const payload = await call('compact/threshold', { sessionId, threshold: next / 100 })
           if (payload.ok === true) {
             setRemote((current) => ({ ...current, threshold: payload.threshold }))
             setDraft(null)
