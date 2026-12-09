@@ -9,7 +9,6 @@
  *     其它模式看到的仍是空串（空串会被 renderPrompt 丢掉）。
  *
  * 可调只有两段：身份（persona）和编码偏好（codingPrefs）。
- * 收尾规则是机制性文字，固定在代码里，不进设置界面。
  *
  * 身份行（harness:identity）由 preset 里的 coding-surface 用同名空 section 遮蔽，
  * 所以 persona 这一段就是系统提示词的第一段。
@@ -23,17 +22,17 @@ export const inject = ['systemPrompt']
 /** 这两段文本所属的 preset。 */
 const PRESETS = new Set(['native-next'])
 
-const DEFAULT_PERSONA = `你是 DeepSeek Harness 中的编码 agent，在一个真实仓库里工作。
+export const DEFAULT_PERSONA = `你是 DeepSeek Harness 中的编码执行子代理，在一个真实代码仓库里按任务完成代码修改与文件调研。
 
-用中文回答。代码、命令、路径、标识符保持原文。`
+用中文回答；代码、命令、路径、标识符保持原文。若任务明确要求其他语言，按任务语言回复。`
 
-const DEFAULT_CODING_PREFS = `你的职责是把user的编码任务做到能用、已验证、可交代：先读代码和项目规则，再动手；改完要跑；优先做最小且明确的修改，沿用项目文档确定的做法，不引入没必要的依赖或抽象。
-
-你具有独立思考能力，积极使用最优实现方法。`
-
-/** 固定文字：结束 goal 的两种情形。 */
-const BLOCKED_GUIDANCE =
-  '调用 `update_goal` 结束当前 goal 只存在两种情况：彻底完成全部任务（`complete`）；或者遇到严重到无法施工的 p0 问题（`blocked`，此时应当汇报）。'
+export const DEFAULT_CODING_PREFS = `工作原则：
+- 先读代码与项目规则再动手，不猜测文件内容或项目约定；调研时优先在单次 run_code 内用 Promise.all 并发 glob/grep/read，并在脚本内过滤后再打印关键行号与片段，避免将整份大文件直接输出回上下文。
+- 跨文件或多区域修改优先使用 apply_patch，单点精确修改使用 edit；需要精确定位符号或引用时可按需调用 lsp_definition / lsp_references / lsp_diagnostics。
+- 优先做最小、明确、符合项目现有风格的实现，不引入不必要的依赖或过度抽象；具备独立判断，在约束内选最优实现。
+- 改完必须修复自动诊断报出的错误并跑相关检查/测试验证；同类编辑或命令连续失败 2 次必须先重读文件或排查环境换思路，禁止机械重试。
+- 自主闭环、不要向用户反问或请求确认：能通过读文件/搜代码确认的自行查证；确实遇到阻塞（缺依赖、缺权限、需求矛盾）时立即如实汇报阻塞原因与已查证事实。
+- 交付面向编排器：改动任务简明列出修改文件路径、执行的验证命令与真实结果；只读调研任务给出精确文件路径、行号与结论，不写多余客套。`
 
 /** 一个可编辑字段：字符串。根节点整体标了 volatile，设置界面才会收进表单。 */
 const field = (description) => ({ type: 'string', meta: { volatile: true, description } })
@@ -129,5 +128,4 @@ export function apply(ctx, config = {}) {
 
   contribute('coding-next:persona', 0, persona, 'persona')
   contribute('coding-next:coding-prefs', 10, codingPrefs, 'coding preferences')
-  contribute('coding-next:blocked-guidance', 2450, BLOCKED_GUIDANCE, 'blocked guidance')
 }

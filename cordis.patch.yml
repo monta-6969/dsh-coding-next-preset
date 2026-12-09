@@ -1,22 +1,23 @@
-# coding-next：长程编码模式（native-next coding）
+# coding-next：编码执行模式（native-next coding，PTC）
 #
 # 只有一个模式：PTC 工作模式，唯一直调入口是 run_code；读/写/改/搜文件与
-# pwsh 终端在 run_code 生成的 SDK 里出现。
+# 终端在 run_code 生成的 SDK 里出现。
 #
-# 工具来源（2026-11-21 修订）：文件与终端全部用宿主原生插件——读/写/改与
-# 看图来自 `tool-fs`，glob/grep 来自 `tool-fs-search`，终端来自 `tool-pwsh`。
-# 宿主在 dsh-web-app 里把这些 agent 平面行全部 disabled，所以 preset 必须自己挂。
+# 定位：专注按任务完成代码与文件调研的子代理预设（适配 t3code 等外部编排器）。
+# 工具全部来自宿主原生插件——读/写/改与看图来自 `tool-fs`，glob/grep 来自
+# `tool-fs-search`，终端按平台自动挂载 `tool-pwsh`（Windows）或 `tool-bash`
+# （非 Windows），后台作业来自 `tool-jobs`。
 # PTC 的表面由 @deepseek-ai/dsh-tool-executor-ptc 提供，只有 run_code 一个直调
-# 入口，上面这些工具在 SDK 里按当前可见工具出现。宿主基础平面里不属于本模式的
-# 名字由 coding-surface.js 的 restrict 清单收掉。
+# 入口，其余工具按当前可见工具出现在 SDK 里。宿主全局平面里不属于本模式白名单的
+# 工具（含 MCP 与第三方全局工具）由 coding-surface.js 动态拦截。
 #
-# 本模式无子代理、无 workflow、无联网、不问用户。
+# 本模式无子代理、无 workflow、无 goal、无联网、不问用户。
 #
 # 另记一条 loader 方言：profile 的 cordis.patch.yml 里写「新 id + name」不会插入任何东西，
 # patch 只能改已存在的行，插入必须用 `insert:`。
 #
 # 压缩不属于模式：本包不挂 compaction-basic / command-compact，压缩由
-# 独立的 dsh-compact-panel 在 profile 层提供。
+# 独立压缩 bundle 在 profile 层提供。
 #
 # 设置页也在本包里：index.js（宿主半边，读写 coding-next-prompts 那一行）
 # + client.js（浏览器半边，注册「编码模式提示词」这一节）。
@@ -32,9 +33,6 @@
     # 读写上面那一行的两个文本。
     - id: coding-next-settings
       name: 'dsh-coding-next-preset'
-    # 自动压缩、压缩后端、/compact 命令与滑条面板在独立 bundle
-    # dsh-compact-panel（插件列表里显示为「上下文压缩」）。本包不依赖它：
-    # 压缩由 profile 决定装不装，本模式只留结果裁剪。
 
 - insert:
     - id: preset-native-next
@@ -42,7 +40,7 @@
       config:
         id: native-next
         name: native-next coding
-        description: "长程编码。文件、终端、goal 与后台作业经 run_code 调用；无子代理、无联网。"
+        description: "专注按任务完成代码的 PTC 编码预设（适合作为子代理）。文件（含 apply_patch）、搜索、LSP/改后诊断、终端与后台作业经 run_code 调用；无子代理、无 goal、无联网。"
         order: 10
         plugins:
           - id: agent-instructions
@@ -50,21 +48,20 @@
             config:
               maxBytes: 65536
 
-          # 运行时快照只留「工作目录」：sandbox:policy / approval:policy /
-          # harness:source / app:web-surface 四行全部由 runtime-context-trim.js
-          # 在 preset 作用域用空文本同名 context 遮蔽。时间行（time-context 插件）
-          # 整行删除，本模式不要钟。
+          # 运行时快照只留 required 上下文（工作目录、子代理身份），通过官方
+          # systemPrompt.suppressRuntimeContext() 抑制所有可选上下文；
+          # 不挂 time-context，本模式不要钟。
           - id: runtime-context
             name: 'dsh-coding-next-preset/runtime-context-trim.js'
 
-          # 文件：read / write / edit / read_image（宿主原生 tool-fs）。
+          # 文件：read / write / edit / apply_patch / read_image（宿主原生 tool-fs）。
           - id: tool-fs
             name: '@deepseek-ai/dsh-tool-fs'
             config:
               read: true
               write: true
               edit: true
-              applyPatch: false
+              applyPatch: true
               readImage: true
 
           # 搜路径与搜内容：glob / grep（宿主原生 tool-fs-search）。
@@ -74,36 +71,32 @@
             config:
               sampleOverCapGlobResults: false
 
-          # 终端：pwsh（宿主原生 tool-pwsh）。
+          # LSP 符号导航/诊断（懒启动）与改后自动语法/类型快检（无报错零输出）。
+          - id: coding-diagnostics
+            name: 'dsh-coding-next-preset/coding-diagnostics.js'
+
+          # 终端：按平台二选一（Windows 挂 tool-pwsh，非 Windows 挂 tool-bash）。
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+
           - id: tool-pwsh
             name: '@deepseek-ai/dsh-tool-pwsh'
+            disabled: !!js process.platform !== 'win32'
 
           - id: tool-jobs
             name: '@deepseek-ai/dsh-tool-jobs'
 
-          - id: tool-goal
-            name: '@deepseek-ai/dsh-tool-goal'
-            config:
-              # 官方默认要在自动轮次里连续卡 3 轮才允许标 blocked；
-              # 这里放开到第 1 轮，避免「明明卡住还要空转两轮」。
-              blockedAfterConsecutiveRounds: 1
-
-          - id: command-goal
-            name: '@deepseek-ai/dsh-command-goal'
-
-          # PTC：只用 run_code 一个直调入口；不再走 deprecated 的
-          # tool-presentation 选择器。
+          # PTC：只用 run_code 一个直调入口。
           - id: tool-executor-ptc
             name: '@deepseek-ai/dsh-tool-executor-ptc'
 
-          # 压缩不属于模式：compaction-basic 与 /compact 由独立的 compact-panel
-          # 在 profile 层提供。这里只留结果裁剪——它管的是单条工具输出太长，
-          # 不是上下文压缩。
+          # 压缩不属于模式：compaction-basic 与 /compact 由 profile 层提供。
+          # 这里只留单条工具输出裁剪，避免长输出撑爆上下文。
           - id: compaction
             name: cordis:group
             group: true
             isolate:
-              compaction: true
               toolResultPruner: true
             config:
               - id: tool-result-pruner
@@ -113,6 +106,6 @@
                   headChars: 4096
                   tailChars: 1024
 
-          # 收敛呈现：去掉不属于本模式的宿主工具，遮蔽与编码无关的全局说明。
+          # 收敛呈现：按白名单动态拦截所有非编码全局工具，遮蔽无关全局提示词段。
           - id: coding-surface
             name: 'dsh-coding-next-preset/coding-surface.js'

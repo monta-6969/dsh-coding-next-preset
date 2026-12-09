@@ -17,7 +17,7 @@ window.__ModuleLoader__.load({
       nav: '编码模式提示词',
       title: '编码模式提示词',
       intro:
-        '这两段只注入 native-next 的系统提示词，其它模式看到的是空。收尾规则是机制性文字，固定在代码里，不在这里改。保存后从下一轮对话开始生效。',
+        '这两段只注入 native-next 的系统提示词，其它模式看到的是空。保存后从下一轮对话开始生效。',
       personaLabel: 'persona（身份）',
       personaDesc: '第一段：你是谁、在什么环境里工作。',
       prefsLabel: '编码偏好',
@@ -54,7 +54,7 @@ window.__ModuleLoader__.load({
       nav: 'Coding mode prompts',
       title: 'Coding mode prompts',
       intro:
-        'These two texts are injected only into the native-next system prompt; other modes see nothing. The wrap-up rule is mechanism text fixed in code. Changes take effect from the next turn.',
+        'These two texts are injected only into the native-next system prompt; other modes see nothing. Changes take effect from the next turn.',
       personaLabel: 'persona (identity)',
       personaDesc: 'First section: who you are and the environment you work in.',
       prefsLabel: 'Coding preferences',
