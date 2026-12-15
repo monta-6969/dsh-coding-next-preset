@@ -34,21 +34,37 @@ export const DEFAULT_CODING_PREFS = `工作原则：
 - 自主闭环、不要向用户反问或请求确认：能通过读文件/搜代码确认的自行查证；确实遇到阻塞（缺依赖、缺权限、需求矛盾）时立即如实汇报阻塞原因与已查证事实。
 - 交付面向编排器：改动任务简明列出修改文件路径、执行的验证命令与真实结果；只读调研任务给出精确文件路径、行号与结论，不写多余客套。`
 
-/** 一个可编辑字段：字符串。根节点整体标了 volatile，设置界面才会收进表单。 */
-const field = (description) => ({ type: 'string', meta: { volatile: true, description } })
+/**
+ * 一个可编辑字段：字符串。
+ *
+ * **字段上不能标 volatile**：0.3.0 的投影层（dsh-app-boot 的 validateVolatilePlacement）
+ * 一旦发现「volatile 套 volatile」就直接抛
+ * `volatile fields require a fixed object path without an enclosing volatile field`。
+ * 根节点标了 volatile，子节点就被视为在 volatile 子树里，再标一次就是嵌套 → 投影抛错。
+ * 根标记即够：设置表单收的是「最近的 volatile 祖先」下面的全部字段。
+ */
+const field = (description) => ({ type: 'string', meta: { description } })
 
 /**
  * 手工构造的 Config 描述符：形状与 schemastery 输出一致（type/dict/meta/toJSON），
  * 另带 `~standard.validate` 供 Loader 解析配置。不引入 schemastery 依赖。
  *
  * 根节点标 `volatile`：设置界面的表单只收 `meta.volatile` 子树，根节点整体标记后
- * 两个字段才会被收进同一个表单（字段级标记在这里不够用 —— 设置服务会用 schemastery
- * 重建子树，子节点必须是真 Schema 实例，而这是手写对象）。
+ * 两个字段才会被收进同一个表单。
+ *
+ * **只在根上标，子节点一律不标**：0.3.0 的投影层禁止 volatile 嵌套
+ * （`validateVolatilePlacement()`：根 volatile → 子节点 blocked → 子节点再 volatile
+ * 就 throw "volatile fields require a fixed object path without an enclosing volatile field"）。
+ * 在 0.3.0 里「根标记即够」，字段级的 volatile 既多余又会把设置投影打挂。
  * `vendor` 故意不写 'schemastery'：那样 Loader 会当成「volatile 热更新」只换引用，
  * 而手写 Config 没有引用可换，改完文本不会生效；保持普通配置则保存后重挂插件。
  */
 export const Config = Object.assign(
   {
+    // 0.3.0 的 isNativeConfigSchema() 认三件事：Symbol.for('schemastery') === true、
+    // type 是字符串、meta 是对象。手写描述符缺这个 Symbol 会被判成 unsupported，
+    // 官方设置表单与 Config 投影就不会认这一行。
+    [Symbol.for('schemastery')]: true,
     type: 'object',
     meta: { volatile: true },
     dict: {

@@ -7,7 +7,7 @@
 # 工具全部来自宿主原生插件——读/写/改与看图来自 `tool-fs`，glob/grep 来自
 # `tool-fs-search`，终端按平台自动挂载 `tool-pwsh`（Windows）或 `tool-bash`
 # （非 Windows），后台作业来自 `tool-jobs`。
-# PTC 的表面由 @deepseek-ai/dsh-tool-executor-ptc 提供，只有 run_code 一个直调
+# PTC 的表面由 @deepseek-ai/dsh-tool-registry-ptc 提供，只有 run_code 一个直调
 # 入口，其余工具按当前可见工具出现在 SDK 里。宿主全局平面里不属于本模式白名单的
 # 工具（含 MCP 与第三方全局工具）由 coding-surface.js 动态拦截。
 #
@@ -16,8 +16,9 @@
 # 另记一条 loader 方言：profile 的 cordis.patch.yml 里写「新 id + name」不会插入任何东西，
 # patch 只能改已存在的行，插入必须用 `insert:`。
 #
-# 压缩不属于模式：本包不挂 compaction-basic / command-compact，压缩由
-# 独立压缩 bundle 在 profile 层提供。
+# 压缩引擎由 profile 层（dsh-base 的 compaction-basic + token-meter）提供：
+# 本包不挂 compaction-basic / command-compact，只保留单条工具输出裁剪，并额外
+# 挂 T3 Code (ACP) 专用的压缩触发策略（t3code-compaction.js；桌面端不触发）。
 #
 # 设置页也在本包里：index.js（宿主半边，读写 coding-next-prompts 那一行）
 # + client.js（浏览器半边，注册「编码模式提示词」这一节）。
@@ -87,12 +88,14 @@
           - id: tool-jobs
             name: '@deepseek-ai/dsh-tool-jobs'
 
-          # PTC：只用 run_code 一个直调入口。
-          - id: tool-executor-ptc
-            name: '@deepseek-ai/dsh-tool-executor-ptc'
+          # PTC：只用 run_code 一个直调入口。0.2.3-alpha.2 起执行器包改名为
+          # tool-registry-ptc（根工具注册表），配置字段不变。
+          - id: tool-registry-ptc
+            name: '@deepseek-ai/dsh-tool-registry-ptc'
 
-          # 压缩不属于模式：compaction-basic 与 /compact 由 profile 层提供。
-          # 这里只留单条工具输出裁剪，避免长输出撑爆上下文。
+          # 压缩引擎仍由 profile 层（dsh-base 的 compaction-basic + token-meter）提供。
+          # 这里保留单条工具输出裁剪，并挂入 T3 Code (ACP) 专用压缩策略：
+          # 仅在 T3 Code 经 ACP 调用时生效，220k 硬上限强制压缩；上层新消息且增量 > 20k 或总上下文 >= 170k 时压缩。
           - id: compaction
             name: cordis:group
             group: true
@@ -105,6 +108,14 @@
                   thresholdChars: 8192
                   headChars: 4096
                   tailChars: 1024
+
+          - id: t3code-compaction
+            name: 'dsh-coding-next-preset/t3code-compaction.js'
+            config:
+              mode: auto
+              forceCompactTokens: 220000
+              turnCompactTokens: 170000
+              turnDeltaTokens: 20000
 
           # 收敛呈现：按白名单动态拦截所有非编码全局工具，遮蔽无关全局提示词段。
           - id: coding-surface

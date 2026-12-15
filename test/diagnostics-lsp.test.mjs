@@ -257,7 +257,6 @@ test('coding-diagnostics 与真实 stdio Mock LSP 协同：工具 schema、defin
 
     const toolsMap = new Map()
     const listeners = new Map()
-    const sections = []
 
     const ctx = {
       tools: {
@@ -270,13 +269,6 @@ test('coding-diagnostics 与真实 stdio Mock LSP 协同：工具 schema、defin
         },
         get(name) {
           return toolsMap.get(name)
-        },
-      },
-      systemPrompt: {
-        getSectionOrder: () => 500,
-        section: (s) => {
-          sections.push(s)
-          return () => {}
         },
       },
       workingDirectory: {
@@ -296,8 +288,11 @@ test('coding-diagnostics 与真实 stdio Mock LSP 协同：工具 schema、defin
     applyDiagnostics(ctx, { lspManager: manager, postEditTimeoutMs: 2000 })
 
     assert.deepEqual([...toolsMap.keys()].sort(), ['lsp_definition', 'lsp_diagnostics', 'lsp_references'])
-    assert.equal(sections.length, 1)
-    assert.equal(sections[0].name, 'tool:lsp')
+    // 0.3.0：工具说明段随工具一起注册（guidance），不再单独调 systemPrompt.section()。
+    const guidance = toolsMap.get('lsp_diagnostics').guidance
+    assert.equal(guidance?.section, 'tool:lsp')
+    assert.equal(guidance?.order, 'TOOL_LSP', '宿主已集中分配 TOOL_LSP 段位')
+    assert.match(String(guidance?.text), /lsp_definition/u)
 
     const fakeExec = { agent: { id: 'a1' } }
 

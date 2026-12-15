@@ -1,6 +1,6 @@
 {
   "name": "dsh-coding-next-preset",
-  "version": "0.7.4",
+  "version": "0.7.5",
   "description": "native-next coding mode over the host's native file and PowerShell tools, plus its prompt settings page.",
   "type": "module",
   "license": "MIT",
@@ -21,7 +21,7 @@
     "coding-agent"
   ],
   "engines": {
-    "dsh": ">=0.2.2-rc.3 <=0.2.2-rc.5"
+    "dsh": "^0.3.0-rc.1"
   },
   "exports": {
     "./client": "./client.js",
@@ -35,6 +35,7 @@
     "./package.json": "./package.json",
     "./prompts.js": "./prompts.js",
     "./runtime-context-trim.js": "./runtime-context-trim.js",
+    "./t3code-compaction.js": "./t3code-compaction.js",
     ".": "./index.js"
   },
   "scripts": {
@@ -44,12 +45,15 @@
     "index.js",
     "client.js",
     "prompts.js",
+    "settings-ns.js",
     "coding-surface.js",
     "coding-diagnostics.js",
     "fast-diagnostics.js",
     "lsp-client.js",
     "runtime-context-trim.js",
+    "t3code-compaction.js",
     "cordis.patch.yml",
+    "scripts/smoke-host.cjs",
     "locale/*.json",
     "icon.svg",
     "README.md"

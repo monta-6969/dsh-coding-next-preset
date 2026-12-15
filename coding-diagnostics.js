@@ -307,30 +307,19 @@ export function apply(ctx, config = {}) {
     ctx.effect(() => () => lspManager.dispose(), 'coding-next-diagnostics: lsp cleanup')
   }
 
-  // ── 1. 注册 1 行精简 LSP 工具说明段 ─────────────────────────────────────────
-  const registerPrompt = () => {
-    let order = 505
-    try {
-      const grepOrder = ctx.systemPrompt?.getSectionOrder?.('TOOL_GREP')
-      if (typeof grepOrder === 'number') order = grepOrder + 5
-    } catch {
-      // 宿主无 TOOL_GREP key 时退回默认值 505
-    }
-    return ctx.systemPrompt.section({
-      name: 'tool:lsp',
-      order,
-      interpolate: false,
-      text: ({ scope }) => ctx.tools.get('lsp_diagnostics', scope) === undefined
-        ? ''
-        : 'Use lsp_definition / lsp_references (1-based line and character) for symbol navigation when an LSP server is available, and lsp_diagnostics for file-level checks (falls back to fast syntax checks when no LSP is installed).',
-    })
-  }
-  ctx.effect(registerPrompt, 'coding-next-diagnostics: tool:lsp section')
-
-  // ── 2. 注册 lsp_diagnostics / lsp_definition / lsp_references ───────────────
+  // ── 1. 注册 lsp_diagnostics / lsp_definition / lsp_references ───────────────
+  // 工具自己的说明段（`tool:lsp`）挂在 lsp_diagnostics 的 `guidance` 上：0.2.3-alpha.2
+  // 起工具说明由 `ctx.tools.register()` 随工具一起注册、按查看作用域的可见性出字，
+  // 不再用 `ctx.tools.get(name, scope)` 判断显示（PTC 根下 get() 只认 run_code）。
   ctx.tools.register({
     name: 'lsp_diagnostics',
     description: 'Check syntax/type diagnostics for a file using its Language Server when installed, falling back to fast local syntax checks (JSON, JS/MJS/CJS, Python, local tsc).',
+    guidance: {
+      section: 'tool:lsp',
+      order: 'TOOL_LSP',
+      text: 'Use lsp_definition / lsp_references (1-based line and character) for symbol navigation when an LSP server is available, and lsp_diagnostics for file-level checks (falls back to fast syntax checks when no LSP is installed).',
+      retirement: 'The LSP tools are no longer available. Their instructions no longer apply.',
+    },
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -499,7 +488,7 @@ export function apply(ctx, config = {}) {
     }),
   })
 
-  // ── 3. 改后自动诊断钩子（PTC 批量合批 + 直调即检，永不抛出异常） ─────────────
+  // ── 2. 改后自动诊断钩子（PTC 批量合批 + 直调即检，永不抛出异常） ─────────────
   /** @type {Map<string, Set<string>>} rootCallId -> deduplicated modified absolute paths */
   const pendingByRoot = new Map()
 

@@ -11,10 +11,24 @@
  * Every route is guarded to loopback requests from the app's own origin, and
  * every failure comes back as `{ ok: false, message }` so the page can print
  * the real reason instead of guessing.
+ *
+ * 0.2.3-alpha.2 起 WebServer 路由默认要求认证（`webserver/authorize` 由
+ * `connection` 服务给出结论），宿主自己的准入在路由 handler 之前执行，所以这里
+ * 不再调用已被移除的 `connection.requestRejection()`；本文件的环回 + 同源检查
+ * 只作为第二道栅栏保留。
  */
+import { findSettingsRow, resolveSettingsNs } from './settings-ns.js'
+
 export const name = 'coding-next-settings'
 
-/** Loader entry id of the row that holds the two texts (see prompts.js). */
+/**
+ * 裸 Loader 条目 id（prompts.js 那一行，写在 profile 里的样子）。
+ *
+ * 0.3.0 的 settings.describe()/update()/replace() 按 entry.options.id 定位条目，
+ * 而 include/bundle 引入的条目 live id 带分组前缀（运行时可见
+ * id: "include:coding-next-prompts" 与 patchId: "coding-next-prompts" 并存），
+ * 所以这个常量只当「裸 id」用：真正的 ns 一律先经 settings-ns.js 解析。
+ */
 const NAMESPACE = 'coding-next-prompts'
 /** Route prefix. */
 const PREFIX = '/api/coding-next'
@@ -34,29 +48,6 @@ function hostnameOf(authority) {
   }
   const colon = value.indexOf(':')
   return (colon === -1 ? value : value.slice(0, colon)).toLowerCase()
-}
-
-/**
- * Host admission: ask `connection.requestRejection(req)` before our own fence.
- *
- * Why `isTrusted` alone is not enough: it only proves "loopback peer + Host header
- * + same Origin", and it returns true when `Origin` is *absent* — which is exactly
- * the shape of a non-browser client. Another process on this machine could POST to
- * 127.0.0.1 and be let through, and these routes rewrite a preset's prompt.
- *
- * The host's own check knows who is allowed in (tokens, origin policy) and returns
- * 401/403 to refuse, `undefined` to allow. Ask it first, then run our fence.
- *
- * When `connection` is unavailable (older host) this returns `undefined` and the
- * plugin keeps its previous loopback-only behaviour, so nothing stops loading.
- *
- * @param {any} connection
- * @param {import('node:http').IncomingMessage} request
- * @returns {401 | 403 | undefined} `undefined` means this layer does not refuse
- */
-function hostRejection(connection, request) {
-  if (!connection || typeof connection.requestRejection !== 'function') return undefined
-  return connection.requestRejection(request)
 }
 
 /**
@@ -118,14 +109,15 @@ function sectionOf(row) {
 }
 
 export function apply(ctx) {
-  ctx.inject(['settings', 'webServer', 'connection'], (scoped) => {
+  ctx.inject(['settings', 'webServer'], (scoped) => {
     const settings = scoped.settings
     const webServer = scoped.webServer
-    const connection = scoped.connection
     if (settings === undefined || webServer === undefined) return
 
     try {
-      const describe = () => settings.describe().find((row) => row.ns === NAMESPACE)
+      // 行定位统一走解析器：顶层条目 / include: 前缀 / 其它分组前缀都能命中。
+      const describe = () => findSettingsRow(settings, NAMESPACE)
+      const namespace = () => resolveSettingsNs(settings, NAMESPACE)
 
       const handlers = {
         async read() {
@@ -144,11 +136,11 @@ export function apply(ctx) {
             patch[field] = text
           }
           if (Object.keys(patch).length === 0) return { ok: true, ...sectionOf(describe()) }
-          await settings.update(NAMESPACE, patch, body?.revision)
+          await settings.update(namespace(), patch, body?.revision)
           return { ok: true, ...sectionOf(describe()) }
         },
         async reset(body) {
-          await settings.replace(NAMESPACE, {}, body?.revision)
+          await settings.replace(namespace(), {}, body?.revision)
           return { ok: true, ...sectionOf(describe()) }
         }
       }
@@ -157,13 +149,12 @@ export function apply(ctx) {
         webServer.register({
           kind: 'exact',
           path: `${PREFIX}/${path}`,
+          // 与同仓 normal-moxe 一致：0.3.0 的默认值就是 required，显式写出来，
+          // 别让宿主的默认值变化悄悄放松这条写接口的准入。
+          auth: 'required',
           handler: async (request, response) => {
-            // The host's answer is final: a 401/403 goes straight back out.
-            const rejection = hostRejection(connection, request)
-            if (rejection !== undefined) {
-              writeJson(response, rejection, { ok: false, message: 'forbidden' })
-              return
-            }
+            // 宿主的认证（webserver/authorize）已在 handler 之前执行；这里只补
+            // 「环回 + 同源」这一道栅栏，拒绝本机其它进程的直连写入。
             if (!isTrusted(request)) {
               writeJson(response, 403, { ok: false, message: 'forbidden' })
               return
