@@ -11,7 +11,7 @@ const HERE = import.meta.dirname
 const PATCH_TEXT = readFileSync(join(HERE, '..', 'cordis.patch.yml'), 'utf8')
 
 /**
- * 模拟 @deepseek-ai/dsh-tools（0.3.0-rc.1）的 global + preset + agent 三层语义：
+ * 模拟 @deepseek-ai/dsh-tools（0.3.0-rc.1 / rc.2）的 global + preset + agent 三层语义：
  *   - global.tools：全局层注册的工具（全局 root registry 的条目）
  *   - preset.tools：预设作用域注册的编码工具
  *   - preset.restrictions：preset 层注册的 restrict 规则

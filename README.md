@@ -2,7 +2,7 @@
 
 `dsh-coding-next-preset`（v0.7.5）是 DeepSeek Harness 的一个组合包（bundle）。它提供一个专注按任务完成代码与文件调研的 Agent 预设：`native-next`，界面名 `native-next coding`，`order: 10`，适合作为子代理供 t3code 等外部编排器调用。
 
-本版适配 **DSH 0.3.0-rc.1**（`engines.dsh: ^0.3.0-rc.1`）。从 0.2.x 升上来时用到的新 API 见「兼容性」一节。
+本版适配 **DSH 0.3.0-rc.1 / rc.2**（`engines.dsh: ^0.3.0-rc.1`，两个 rc 均通过本地真实模块冒烟）。从 0.2.x 升上来时用到的新 API 见「兼容性」一节。
 
 这个模式把工具面收成一个 PTC 入口：唯一能直接调用的是 `run_code`，读、写、改、看图、glob/grep、终端与后台作业都在 `run_code` 生成的 SDK 里出现，背后是宿主原生的 `tool-fs`、`tool-fs-search`、`tool-pwsh` / `tool-bash` 与 `tool-jobs`。没有子代理、没有 goal、没有 workflow、不联网，也不会向用户提问。
 
@@ -67,7 +67,7 @@
 - 两个字段都可以写成空串（等于主动关掉那一段）；「恢复默认」走 `settings.replace` 清空覆盖层，再回到内置文本。
 - 设置页通过三条同源路由读写这两段，不走生成的设置 RPC：`POST /api/coding-next/read`、`POST /api/coding-next/save`、`POST /api/coding-next/reset`，请求体上限 256 KiB，非环回或跨站 Origin 一律 403，非 POST 405，非法 JSON 400。
 
-## 兼容性（DSH 0.3.0-rc.1）
+## 兼容性（DSH 0.3.0-rc.1 起）
 
 `engines.dsh` 为 `^0.3.0-rc.1`。相对 0.2.2，本包用到并已迁移的破坏性变更：
 
@@ -81,7 +81,7 @@
 | React 19 / slot 标准 props / list-slot 与 factory DOM 根（`v0.2.3-alpha.2`） | `client.js` | 只用函数组件与 `useState`/`useEffect`/`useRef`/`createPortal`，不手搓 slot props，无需改 |
 | 三个 Client 包成为 `immediately` 动态插件包（`v0.2.3-alpha.2`） | `package.json` 的 `dsh.client` | 本包浏览器半边不 import ui-slots / ui-primitives / ui-dockkit，无需新增组合行 |
 
-本地冒烟（用安装里的真实 0.3.0-rc.1 模块，需 DSH 自带的 Electron 以 Node 模式运行）：
+本地冒烟（用安装里的真实 0.3.0-rc.x 模块，需 DSH 自带的 Electron 以 Node 模式运行）：
 
 ```powershell
 $env:ELECTRON_RUN_AS_NODE = '1'
