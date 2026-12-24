@@ -20,6 +20,42 @@ const TS_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts'])
 const PY_EXTS = new Set(['.py'])
 const JSON_EXTS = new Set(['.json'])
 
+/**
+ * Well-known JSON-with-comments files (and VS Code settings) that are valid
+ * despite not being strict RFC 8259 JSON. Strict `JSON.parse` would report a
+ * false syntax error on every edit that keeps their comments or trailing commas.
+ */
+const JSONC_BASENAMES = new Set(['tsconfig.json', 'jsconfig.json', 'devcontainer.json', 'tslint.json'])
+
+/** @param {string} filePath */
+function isJsoncFile(filePath) {
+  const base = path.basename(filePath).toLowerCase()
+  if (JSONC_BASENAMES.has(base) || base.endsWith('.code-workspace')) return true
+  return /(^|[\\/])\.vscode(?:-insiders)?[\\/]/i.test(filePath)
+}
+
+/**
+ * Build a `cmd.exe` invocation for a `.cmd`/`.bat` shim on Windows.
+ *
+ * `cmd.exe /d /s /c` strips one outer pair of quotes, so the command line is
+ * wrapped in an extra pair (`""C:\path with spaces\tool.cmd" "arg""`) and must
+ * reach cmd verbatim. Passing an argv array without `windowsVerbatimArguments`
+ * makes Node re-quote the whole line; cmd then splits a shim path containing
+ * spaces at the first space ("'C:\Users\...' is not recognized ...").
+ * @param {string} command
+ * @param {string[]} args
+ * @returns {{ file: string, argv: string[], windowsVerbatimArguments: true }}
+ */
+export function cmdShimInvocation(command, args) {
+  const quoted = args.map((arg) => `"${String(arg).replaceAll('"', '\\"')}"`)
+  const line = `""${command}" ${quoted.join(' ')}"`
+  return {
+    file: process.env.ComSpec || 'cmd.exe',
+    argv: ['/d', '/s', '/c', line],
+    windowsVerbatimArguments: true,
+  }
+}
+
 /** @param {string} targetPath */
 async function exists(targetPath) {
   try {
@@ -90,15 +126,15 @@ export async function findLocalBinary(startDir, binName, ecosystem) {
  */
 async function runCheckCommand(command, args, options = {}) {
   const isWinCmd = process.platform === 'win32' && /\.(cmd|bat)$/i.test(command)
-  const file = isWinCmd ? (process.env.ComSpec || 'cmd.exe') : command
-  const argv = isWinCmd ? ['/d', '/s', '/c', command, ...args] : args
+  const spec = isWinCmd ? cmdShimInvocation(command, args) : { file: command, argv: args }
   try {
-    const { stdout, stderr } = await execFileAsync(file, argv, {
+    const { stdout, stderr } = await execFileAsync(spec.file, spec.argv, {
       cwd: options.cwd,
       timeout: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
       maxBuffer: 1024 * 1024,
       windowsHide: true,
       signal: options.signal,
+      ...(isWinCmd ? { windowsVerbatimArguments: true } : {}),
     })
     return { ok: true, stdout: String(stdout ?? ''), stderr: String(stderr ?? ''), timedOut: false, notFound: false }
   } catch (error) {
@@ -147,7 +183,8 @@ async function checkJson(filePath) {
     return { checker: 'json', diagnostics: [] }
   }
   try {
-    JSON.parse(content)
+    // A UTF-8 BOM is tolerated by most JSON tools (and common on Windows); JSON.parse rejects it.
+    JSON.parse(content.replace(/^\uFEFF/, ''))
     return { checker: 'json', diagnostics: [] }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
@@ -214,7 +251,14 @@ async function checkJavaScript(filePath, options) {
 }
 
 /**
- * 解析 `python -m py_compile` 的 SyntaxError 输出。
+ * 无副作用的 Python 语法检查片段：只编译、不写 `__pycache__`。
+ * `python -m py_compile` 会在源文件旁生成 .pyc（即使带 -B 也会），
+ * 自动诊断不应改动用户工作区。`compile(bytes, ...)` 同时遵循 PEP 263 编码声明。
+ */
+const PY_COMPILE_CHECK = "import sys; compile(open(sys.argv[1], 'rb').read(), sys.argv[1], 'exec')"
+
+/**
+ * 解析 Python `compile()` / `py_compile` 的 SyntaxError 输出。
  * @param {string} stderr
  */
 export function parsePyCompileError(stderr) {
@@ -275,7 +319,7 @@ async function checkPython(filePath, options) {
     : (process.platform === 'win32' ? ['python', 'py'] : ['python3', 'python'])
 
   for (const pyCmd of pyCandidates) {
-    const pyArgs = pyCmd === 'py' ? ['-3', '-m', 'py_compile', filePath] : ['-m', 'py_compile', filePath]
+    const pyArgs = pyCmd === 'py' ? ['-3', '-c', PY_COMPILE_CHECK, filePath] : ['-c', PY_COMPILE_CHECK, filePath]
     const pyRes = await runCheckCommand(pyCmd, pyArgs, options)
     if (pyRes.notFound) continue
     if (pyRes.ok || pyRes.timedOut) return { checker: 'py_compile', diagnostics: [] }
@@ -347,7 +391,12 @@ export async function runFastDiagnostics(filePath, options = {}) {
   const resolved = path.resolve(filePath)
   if (!(await exists(resolved))) return { checker: 'none', diagnostics: [] }
   const ext = path.extname(resolved).toLowerCase()
-  if (JSON_EXTS.has(ext)) return checkJson(resolved)
+  if (JSON_EXTS.has(ext)) {
+    // JSONC files (tsconfig/jsconfig/VS Code settings) legitimately contain comments and trailing
+    // commas; validating them as strict JSON would report a false error after every edit.
+    if (isJsoncFile(resolved)) return { checker: 'json', diagnostics: [] }
+    return checkJson(resolved)
+  }
   if (JS_EXTS.has(ext)) return checkJavaScript(resolved, options)
   if (PY_EXTS.has(ext)) return checkPython(resolved, options)
   if (TS_EXTS.has(ext)) return checkTypeScript(resolved, options)

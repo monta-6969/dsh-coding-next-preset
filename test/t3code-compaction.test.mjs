@@ -406,3 +406,50 @@ test('异常与边界保护：尾单元过大回退全量、存在活跃锁时�
   assert.equal(ranges.primary, null)
   assert.equal(ranges.full, null)
 })
+
+test('规则 2 校准：工具 schema 的固定开销不应按比例抬高消息增量（turn-delta-20k 不误触发）', async () => {
+  const h = createHarness({ profileName: 'bridge-native-next', hasAcpStartup: true })
+  const session = createMockSession()
+
+  // 模拟真实 tokenMeter.measure()：totalTokens = surfaceTokens + provider 对工具 schema 的计价。
+  // 工具定义不在 surfaceTokens 里，却是每轮固定的开销（这里约 10k tokens）。
+  const tools = [{ name: 'demo_tool', description: 'x'.repeat(40_000), inputSchema: { type: 'object' } }]
+  const toolsTokens = Math.ceil(JSON.stringify(tools).length / 4) + 4
+  assert.ok(toolsTokens > 9_000, `构造的工具 schema 应约 10k tokens，实际 ${toolsTokens}`)
+  session.append('request/header', { header: { tools } })
+  session.setProviderOverhead(toolsTokens)
+
+  // surface = 2k system + 11k user + 3k assistant = 16k；其中非 system 的新增 = 14k。
+  session.append('system/message', { role: 'system' }, { onSurface: true, tokens: 2_000 })
+  session.append('user/message', makeUserMessage('turn 1'), { onSurface: true, tokens: 11_000 })
+  session.append('assistant/message', {
+    message: { role: 'assistant', content: [{ type: 'text', text: 'r1' }] },
+  }, { onSurface: true, tokens: 3_000 })
+
+  // 新消息 1k：真实新增 = 14k + 1k = 15k（<= 20k），总上下文 = 26k（< 170k）→ 不应压缩。
+  // 旧实现按 total/surface = 26k/16k = 1.625 缩放：14k*1.625 + 1k ≈ 23.8k > 20k → 误触发。
+  await h.runPreStep({ session }, [makeUserMessage('turn 2', { tokens: 1_000 })])
+  assert.equal(
+    h.compactCalls.length,
+    0,
+    '工具 schema 是固定开销，不应被当成每个新消息 token 更贵的理由：15k 的新增不应触发 20k 阈值',
+  )
+
+  // 再新增 7k（6k user + 1k assistant），非 system 增量 = 21k；再来 1k 用户消息 → 22k > 20k，应触发。
+  session.append('user/message', makeUserMessage('turn 2 body'), { onSurface: true, tokens: 6_000 })
+  session.append('assistant/message', {
+    message: { role: 'assistant', content: [{ type: 'text', text: 'r2' }] },
+  }, { onSurface: true, tokens: 1_000 })
+  await h.runPreStep({ session }, [makeUserMessage('turn 3', { tokens: 1_000 })])
+  assert.equal(h.compactCalls.length, 1)
+  assert.match(h.infos[0], /turn-delta-20k/u)
+
+  // 有工具 schema 时，压缩后的 provider 基线增量仍应正常触发（baselineDelta 不受校准影响）。
+  session.append('user/message', makeUserMessage('turn 3 body'), { onSurface: true, tokens: 18_000 })
+  session.append('assistant/message', {
+    message: { role: 'assistant', content: [{ type: 'text', text: 'r3' }] },
+  }, { onSurface: true, tokens: 2_000 })
+  await h.runPreStep({ session }, [makeUserMessage('turn 4', { tokens: 1_000 })])
+  assert.equal(h.compactCalls.length, 2)
+  assert.match(h.infos[1], /turn-delta-20k/u)
+})

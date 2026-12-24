@@ -8,14 +8,16 @@
  * mirror is read once per page load and a namespace contributed by a plugin
  * installed while the window is open never appears in it.
  *
- * Every route is guarded to loopback requests from the app's own origin, and
- * every failure comes back as `{ ok: false, message }` so the page can print
- * the real reason instead of guessing.
+ * Every route is guarded to loopback requests from the app's own origin (or, when
+ * the host installs `webserver/authorize`, by that policy instead), and every
+ * failure comes back as `{ ok: false, message }` so the page can print the real
+ * reason instead of guessing.
  *
  * 0.2.3-alpha.2 起 WebServer 路由默认要求认证（`webserver/authorize` 由
  * `connection` 服务给出结论），宿主自己的准入在路由 handler 之前执行，所以这里
- * 不再调用已被移除的 `connection.requestRejection()`；本文件的环回 + 同源检查
- * 只作为第二道栅栏保留。
+ * 不再调用已被移除的 `connection.requestRejection()`。本文件的环回 + 同源检查
+ * 只作为宿主没有该策略时的兜底栅栏；另外 exact 路由没有 Gateway 的 owner 检查，
+ * 所以 handler 自己拒绝非 owner Peer（与同仓 normal-moxe 一致）。
  */
 import { findSettingsRow, resolveSettingsNs } from './settings-ns.js'
 
@@ -51,7 +53,17 @@ function hostnameOf(authority) {
 }
 
 /**
- * Whether the request comes from this app's own page on loopback.
+ * Local fallback fence for hosts that expose no `webserver/authorize` policy
+ * (older DSH / synthetic tests): the request must come from this app's own
+ * page on loopback. It mirrors the parts of DSH's `isTrustedApiRequest` that a
+ * loopback-only fence can know: Host must be loopback, an explicit cross-site
+ * Fetch metadata marker is refused, and an attached Origin must name the same
+ * authority (compared through WHATWG URL normalization, under the Origin's
+ * scheme so `:80`/`:443` defaults normalize the same way DSH does).
+ *
+ * When `webserver/authorize` exists, the handler uses the host's own decision
+ * instead of this function, so non-loopback `trustedHosts` / bind-address
+ * deployments follow exactly the host's policy.
  * @param {import('node:http').IncomingMessage} request
  * @returns {boolean}
  */
@@ -59,15 +71,16 @@ function isTrusted(request) {
   if (!LOOPBACK_HOSTS.has(String(request.socket?.remoteAddress))) return false
   const host = request.headers.host
   if (typeof host !== 'string' || !LOOPBACK_HOSTS.has(String(hostnameOf(host)))) return false
+  if (request.headers['sec-fetch-site'] === 'cross-site') return false
   const origin = request.headers.origin
-  if (typeof origin === 'string' && origin.length > 0) {
-    try {
-      if (new URL(origin).host !== host) return false
-    } catch {
-      return false
-    }
+  if (origin === undefined || origin.length === 0) return true
+  try {
+    const originUrl = new URL(origin)
+    if (originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') return false
+    return originUrl.host === new URL(`${originUrl.protocol}//${host}`).host
+  } catch {
+    return false
   }
-  return true
 }
 
 function writeJson(response, status, body) {
@@ -119,6 +132,34 @@ export function apply(ctx) {
       const describe = () => findSettingsRow(settings, NAMESPACE)
       const namespace = () => resolveSettingsNs(settings, NAMESPACE)
 
+      /**
+       * Ask DSH's own route-authorization policy whether this request passes the
+       * source fence (Host / Origin / sec-fetch-site / bind IP / trustedHosts).
+       *
+       * 0.3.0's `client-connection` listens on `webserver/authorize` and enforces
+       * `isTrustedApiRequest` before credential verification. We query it with
+       * policy `anonymous`: that runs only the source policy (no re-authentication,
+       * no new Peer), and aligns non-loopback `trustedHosts` with the host instead
+       * of the old always-loopback fence. `undefined` means no policy is installed
+       * (older host / synthetic tests) → fall back to the local fence.
+       * @param {import('node:http').IncomingMessage} request
+       */
+      const hostSourceAdmission = (request) => {
+        if (typeof scoped.bail !== 'function') return undefined
+        try {
+          const target = new URL(request.url ?? '/', 'http://x')
+          return scoped.bail(scoped.webServer, 'webserver/authorize', {
+            headers: request.headers,
+            method: request.method,
+            url: target,
+            transport: 'http',
+            socket: request.socket,
+          }, 'anonymous')
+        } catch {
+          return { kind: 'deny', status: 403 }
+        }
+      }
+
       const handlers = {
         async read() {
           const row = describe()
@@ -152,10 +193,21 @@ export function apply(ctx) {
           // 与同仓 normal-moxe 一致：0.3.0 的默认值就是 required，显式写出来，
           // 别让宿主的默认值变化悄悄放松这条写接口的准入。
           auth: 'required',
-          handler: async (request, response) => {
-            // 宿主的认证（webserver/authorize）已在 handler 之前执行；这里只补
-            // 「环回 + 同源」这一道栅栏，拒绝本机其它进程的直连写入。
-            if (!isTrusted(request)) {
+          handler: async (request, response, peer) => {
+            // auth: 'required' 只证明「有一个登录态的 live Peer」：exact 路由不像 Gateway RPC
+            // 那样还有 owner 访问检查，remote-connection 的远程 Peer 也能到达这里。本页改的
+            // 是 owner 的提示词，所以只放 owner（0.3.0 桌面/浏览器拿到的都是 owner
+            // Peer；peer 缺省只可能是尚未传 Peer 的旧宿主或测试，继续走下面的来源栅栏）。
+            if (peer !== undefined && peer?.principal?.kind !== 'owner') {
+              writeJson(response, 403, { ok: false, message: 'forbidden' })
+              return
+            }
+            // 来源栅栏：有宿主策略时以宿主为准（trustedHosts / 绑定地址 / Host / Origin
+            // / sec-fetch-site 全部按 DSH 的规则）；没有时才退回本包的环回 + 同源栅栏。
+            // 上面 owner Peer 与 auth:'required' 两层独立保留，不因来源可信而放宽。
+            const sourceAdmission = hostSourceAdmission(request)
+            const sourceTrusted = sourceAdmission === undefined ? isTrusted(request) : sourceAdmission.kind === 'allow'
+            if (!sourceTrusted) {
               writeJson(response, 403, { ok: false, message: 'forbidden' })
               return
             }

@@ -215,9 +215,17 @@ window.__ModuleLoader__.load({
         setNote(null)
         try {
           const payload = await call(route, { ...body, revision: state.revision })
-          const accepted = accept(payload)
-          if (accepted) setNote({ kind: 'ok', text: t(doneText) })
-          else setNote({ kind: 'error', text: `${t('failed')}${String(payload.message ?? '')}` })
+          if (payload.ok === true) {
+            accept(payload)
+            setNote({ kind: 'ok', text: t(doneText) })
+            return
+          }
+          // 保存/恢复失败（典型是 revision 冲突）不能走 accept()：它会把 state 置为
+          // error，整个表单被错误页替换，用户刚输入、尚未保存的草稿瞬间看不见了，
+          // 只能 Reload 后重打。这里保留 ready 状态与草稿，只显示错误提示；旧
+          // revision 也保留，重试仍会被 Host 拒绝，但用户至少能复制/对照草稿并
+          // 手动 Reload，不会丢字。
+          setNote({ kind: 'error', text: `${t('failed')}${String(payload.message ?? '')}` })
         } finally {
           setBusy(false)
         }
@@ -363,11 +371,40 @@ window.__ModuleLoader__.load({
       const rootRef = React.useRef(null)
       const panelRef = React.useRef(null)
       const saveTimer = React.useRef(null)
+      // 本组件本次挂载是否已经确定「不再走备用面板」。一旦独立面板接管、或 Host
+      // 路由第一次拒绝（独立安装时就是 404），就永久停掉轮询；渲染末尾的 return null
+      // 拦不住已经排上的 effect / interval，所以必须在发请求之前看这个标记。
+      const stoppedRef = React.useRef(false)
 
+      /**
+       * 向本包的 Host 路由问一次状态。
+       * @returns {Promise<boolean>} 是否继续轮询（false = 面板不可用或主面板已接管）
+       */
       const refresh = React.useCallback(async () => {
+        // 独立包 dsh-compact-panel 的客户端立了旗子：它自己会读自己的 Host 路由，
+        // 这里连一次都不能发。注意要放在 call() 之前——只在渲染末尾 return null
+        // 的话，下面的 mount / 重试 / 打开弹窗三个 effect 仍会照常轮询。
+        if (globalThis.__dshCompactPanelClient === true) {
+          stoppedRef.current = true
+          setAvailable(false)
+          return false
+        }
+        // 只试一次：这不是可以靠重试恢复的暂时性错误（独立安装没有 /compact 路由，
+        // 失败就是 404/405）。过去这里会在 12 秒里再试 6 次，每次都 404。
+        if (stoppedRef.current) return false
         const payload = await call('compact/state', { sessionId })
-        setAvailable(payload.ok === true)
-        if (payload.ok !== true) return
+        // 请求在飞的时候独立包客户端才挂上：丢弃结果并停表。
+        if (globalThis.__dshCompactPanelClient === true) {
+          stoppedRef.current = true
+          setAvailable(false)
+          return false
+        }
+        if (payload.ok !== true) {
+          stoppedRef.current = true
+          setAvailable(false)
+          return false
+        }
+        setAvailable(true)
         setRemote({
           threshold: typeof payload.threshold === 'number' ? payload.threshold : 0.35,
           usedTokens: typeof payload.usedTokens === 'number' ? payload.usedTokens : undefined,
@@ -376,6 +413,7 @@ window.__ModuleLoader__.load({
           owner: payload.owner === 'bili' ? 'bili' : 'dsh',
           compressAvailable: payload.compressAvailable === true
         })
+        return true
       }, [sessionId])
 
       React.useEffect(() => {
@@ -383,12 +421,14 @@ window.__ModuleLoader__.load({
       }, [refresh])
 
       // 新会话刚建好时 Host 那边还没有占用读数；退一步重试几次，拿不到就一直退回官方计量器。
+      // 第一次失败后 refresh() 返回 false，立刻清掉 interval（不再发请求）。
       React.useEffect(() => {
+        if (globalThis.__dshCompactPanelClient === true) return undefined
         let tries = 0
-        const timer = setInterval(() => {
+        const timer = setInterval(async () => {
           tries += 1
-          void refresh()
-          if (tries >= 6) clearInterval(timer)
+          const alive = await refresh()
+          if (!alive || tries >= 6) clearInterval(timer)
         }, 2000)
         return () => clearInterval(timer)
       }, [refresh])
@@ -404,8 +444,14 @@ window.__ModuleLoader__.load({
 
       React.useEffect(() => {
         if (!open) return undefined
-        void refresh()
-        const timer = setInterval(() => void refresh(), 3000)
+        // 打开弹窗后的轮询同样受 stoppedRef / 独立面板旗子约束；失败一次即停表。
+        let timer = null
+        const tick = async () => {
+          const alive = await refresh()
+          if (!alive && timer !== null) clearInterval(timer)
+        }
+        void tick()
+        timer = setInterval(() => void tick(), 3000)
         placePanel()
         const onKeyDown = (event) => {
           if (event.key === 'Escape') setOpen(false)

@@ -14,7 +14,7 @@ import { spawn } from 'node:child_process'
 import { access, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { findLocalBinary, findNearestRoot } from './fast-diagnostics.js'
+import { cmdShimInvocation, findLocalBinary, findNearestRoot } from './fast-diagnostics.js'
 
 const HEADER_DELIMITER = Buffer.from('\r\n\r\n', 'ascii')
 const DEFAULT_REQUEST_TIMEOUT_MS = 10_000
@@ -235,6 +235,7 @@ export class LspClient {
   #pending = new Map()
   #docs = new Map()
   #diagnostics = new Map()
+  #diagnosticsRevision = 0
   #diagWaiters = new Map()
   #initPromise = null
   #closed = false
@@ -272,13 +273,15 @@ export class LspClient {
 
   async #doStart(timeoutMs) {
     const isWinCmd = process.platform === 'win32' && /\.(cmd|bat)$/i.test(this.#command)
-    const file = isWinCmd ? (process.env.ComSpec || 'cmd.exe') : this.#command
-    const argv = isWinCmd ? ['/d', '/s', '/c', this.#command, ...this.#args] : this.#args
+    const spec = isWinCmd
+      ? cmdShimInvocation(this.#command, this.#args)
+      : { file: this.#command, argv: this.#args }
 
-    const proc = spawn(file, argv, {
+    const proc = spawn(spec.file, spec.argv, {
       cwd: this.#rootDir,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
+      ...(isWinCmd ? { windowsVerbatimArguments: true } : {}),
     })
     this.#proc = proc
 
@@ -343,14 +346,12 @@ export class LspClient {
       return
     }
 
-    // 服务端反向请求：必须回复，否则部分 LSP（pyright/tsserver/rust-analyzer）会卡住
+    // 服务端反向请求：必须按各方法的返回契约回复，否则部分 LSP（pyright/tsserver/rust-analyzer）
+    // 会卡住。过去除 workspace/configuration 外一律回 result:null —— 对要求
+    // `{applied}` / `{success}` 的请求这是不合法的成功响应，对未知方法则应是
+    // JSON-RPC MethodNotFound，而不是假装成功。见 #answerServerRequest。
     if (message.id !== undefined && message.method) {
-      let result = null
-      if (message.method === 'workspace/configuration') {
-        const items = Array.isArray(message.params?.items) ? message.params.items : []
-        result = items.map(() => ({}))
-      }
-      this.#send({ jsonrpc: '2.0', id: message.id, result })
+      this.#send({ jsonrpc: '2.0', id: message.id, ...this.#answerServerRequest(message.method, message.params) })
       return
     }
 
@@ -364,12 +365,59 @@ export class LspClient {
         uri,
         version: message.params?.version,
         receivedAt: Date.now(),
+        revision: ++this.#diagnosticsRevision,
         diagnostics: list.map(normalizeLspDiagnostic),
       })
       const waiters = this.#diagWaiters.get(key)
       if (waiters) {
         for (const waiter of waiters) waiter.onUpdate()
       }
+    }
+  }
+
+  /**
+   * 计算一条服务端反向请求的 JSON-RPC 响应体（不含 id）。
+   * 不能把“没实现”当成 result:null 的成功响应：LSP 不同方法的返回形状不同
+   * （`workspace/applyEdit` 要 `{applied}`、`window/showDocument` 要 `{success}`、
+   * `workspace/workspaceFolders` 要文件夹数组或 null），而未知方法按 JSON-RPC 2.0
+   * 必须回 `-32601 MethodNotFound`。
+   * @param {string} method
+   * @param {any} params
+   * @returns {{ result: any } | { error: { code: number, message: string } }}
+   */
+  #answerServerRequest(method, params) {
+    switch (method) {
+      case 'workspace/configuration': {
+        const items = Array.isArray(params?.items) ? params.items : []
+        return { result: items.map(() => ({})) }
+      }
+      case 'workspace/workspaceFolders':
+        // initialize 时已经声明并上报了同一个 workspace folder；null 表示“没有打开文件夹”。
+        return { result: [{ uri: toFileUri(this.#rootDir), name: path.basename(this.#rootDir) }] }
+      case 'workspace/applyEdit':
+        // 本客户端没有编辑入口（也未声明 workspaceEdit.applyEdit 能力）；如实回复未应用。
+        return {
+          result: {
+            applied: false,
+            failureReason: 'coding-next LSP client does not apply workspace edits',
+          },
+        }
+      case 'window/showDocument':
+        return { result: { success: false } }
+      case 'window/showMessageRequest':
+        // null 是规范允许的“用户未选择任何操作”。
+        return { result: null }
+      case 'client/registerCapability':
+      case 'client/unregisterCapability':
+      case 'window/workDoneProgress/create':
+      case 'workspace/semanticTokens/refresh':
+      case 'workspace/codeLens/refresh':
+      case 'workspace/inlayHint/refresh':
+      case 'workspace/diagnostic/refresh':
+        // 这些请求的合法成功结果就是 null；确认收到即可。
+        return { result: null }
+      default:
+        return { error: { code: -32601, message: `Method not found: ${method}` } }
     }
   }
 
@@ -484,34 +532,67 @@ export class LspClient {
     await this.start()
     const waitMs = options.waitMs ?? DEFAULT_DIAGNOSTICS_WAIT_MS
     const settleMs = options.settleMs ?? DEFAULT_DIAGNOSTICS_SETTLE_MS
-    const beforeSync = Date.now()
+    // 单调递增代号，判断“本次同步之后是否收到过新结果”。不用毫秒时间戳：
+    // 同一毫秒内先收到旧推送、再同步并拉取失败时，receivedAt >= beforeSync 会把旧缓存误当新鲜。
+    const beforeSyncRevision = this.#diagnosticsRevision
     const { uri, key, changed } = await this.syncDocument(filePath)
+    const signal = options.signal
 
     // 若服务端声明支持 LSP 3.17 textDocument/diagnostic pull，直接拉取最可靠
     if (this.#capabilities?.diagnosticProvider) {
+      let pullError
       try {
         const report = await this.request('textDocument/diagnostic', {
           textDocument: { uri },
-        }, waitMs, options.signal)
+        }, waitMs, signal)
         if (report?.kind === 'full' && Array.isArray(report.items)) {
           const diagnostics = report.items.map(normalizeLspDiagnostic)
-          this.#diagnostics.set(key, { uri, receivedAt: Date.now(), diagnostics })
+          this.#diagnostics.set(key, {
+            uri,
+            receivedAt: Date.now(),
+            revision: ++this.#diagnosticsRevision,
+            diagnostics,
+          })
           return diagnostics
         }
-      } catch {
-        // 回退到 publishDiagnostics 推送缓存
+        pullError = new Error(`LSP ${this.#serverId} returned no usable full diagnostic report`)
+      } catch (error) {
+        pullError = error
       }
+
+      // 拉取失败（超时 / 中止 / 报告格式异常）绝不能拿编辑前的缓存冒充最新结果：
+      // 已修好的旧错误会被反复报出来，新引入的错误则会被掩盖。中止直接抛出。
+      if (signal?.aborted) throw pullError
+      const cached = this.#diagnostics.get(key)
+      // 文档内容没变时，旧缓存仍对应同一份内容，可以复用。
+      if (!changed && cached) return cached.diagnostics
+      // 少数服务器同时支持 pull 与 publish：若拉取失败期间已收到本次同步后的推送，
+      // 这份推送是新鲜的，可以兜底；否则等一次推送（有些服务器拉取超时后仍会推）。
+      if (!(cached && cached.revision > beforeSyncRevision)) {
+        await this.#waitForDiagnostics(key, waitMs, settleMs, signal)
+      }
+      if (signal?.aborted) throw pullError
+      const fresh = this.#diagnostics.get(key)
+      if (fresh && fresh.revision > beforeSyncRevision) return fresh.diagnostics
+      throw pullError
     }
 
     const cached = this.#diagnostics.get(key)
     if (!changed && cached) return cached.diagnostics
 
     // 若在 syncDocument 期间已经收到新推送，无需再傻等满 waitMs
-    const alreadyFresh = cached && cached.receivedAt >= beforeSync
-    if (!alreadyFresh) {
-      await this.#waitForDiagnostics(key, waitMs, settleMs, options.signal)
+    if (!(cached && cached.revision > beforeSyncRevision)) {
+      await this.#waitForDiagnostics(key, waitMs, settleMs, signal)
     }
-    return this.#diagnostics.get(key)?.diagnostics ?? []
+    const fresh = this.#diagnostics.get(key)
+    if (fresh && fresh.revision > beforeSyncRevision) return fresh.diagnostics
+    // 内容已变却没有等到新推送：同样不能返回上一版内容的缓存（旧错误/旧“无错”都会误导）。
+    // 首次打开且从未有过缓存时保留原来的 []（best-effort）；有旧缓存则明确失败，
+    // 让 diagnoseFile 走快速检查回退，而不是拿旧结果冒充新结果。
+    if (cached) {
+      throw new Error(`LSP ${this.#serverId} did not publish fresh diagnostics for ${uri} within ${waitMs}ms`)
+    }
+    return []
   }
 
   #waitForDiagnostics(key, waitMs, settleMs, signal) {

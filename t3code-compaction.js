@@ -301,6 +301,34 @@ export function selectCompactionRanges(session, measurement) {
 }
 
 /**
+ * 从会话日志里最近一次 `request/header` 事件取工具 schema 的启发式 token 数。
+ *
+ * `TokenMeasurement.totalTokens` 的 provider 基线包含工具定义（`header.tools`），
+ * 而 `surfaceTokens` 只统计 surface 节点（system prompt + 消息），不含工具定义。
+ * 按 `totalTokens / surfaceTokens` 直接校准会把工具定义的固定开销摊到每条新增
+ * 消息上。这里用与 `dsh-token-meter` 的 `estimateToolsTokens` 相同的估价
+ * （JSON 字符数 / 4 + 4）把它从 total 里扣掉，得到消息部分的比例。
+ *
+ * @param any session
+ * @returns {number} 工具 schema 的估计 token 数；没有 header / 没有工具时为 0
+ */
+export function estimateRequestToolsTokens(session) {
+  if (!session || typeof session.eventAt !== 'function' || typeof session.seq !== 'number') return 0
+  for (let seq = session.seq - 1; seq >= 0; seq -= 1) {
+    const event = session.eventAt(seq)
+    if (event?.type !== 'request/header') continue
+    const tools = event.data?.header?.tools
+    if (!Array.isArray(tools) || tools.length === 0) return 0
+    try {
+      return Math.ceil(JSON.stringify(tools).length / 4) + 4
+    } catch {
+      return 0
+    }
+  }
+  return 0
+}
+
+/**
  * 估算待入步消息的 token 数、总上下文 token 数以及距上次成功压缩的新增上下文 token 数。
  */
 export function measureContextDelta(session, measurement, incomingMessages, meter, sessionState, lastCompactEndSeq) {
@@ -323,11 +351,17 @@ export function measureContextDelta(session, measurement, incomingMessages, mete
     }
   }
 
-  // 若 provider usage 显著高于启发式估算（例如中文密集文本），按当前 surface 比例校准增量。
+  // 若 provider usage 显著高于启发式估算（例如中文密集文本），按消息部分的比例校准增量。
+  // provider 的 totalTokens 还包含工具 schema（header.tools），它不在 surfaceTokens 里，
+  // 却是每轮固定的开销；直接按 total/surface 缩放会把这份固定开销当成“每个新 token 都
+  // 更贵”，工具定义越大、surface 越小，虚高越严重（上限 3 倍），turn-delta-20k 会被提前
+  // 误触发。先扣掉同一份工具 schema 的启发式估价，再对消息增量做比例校准。
   const surfaceTokens = measurement?.surfaceTokens ?? 0
   const totalTokens = measurement?.totalTokens ?? 0
-  const scale = surfaceTokens > 0 && totalTokens > surfaceTokens
-    ? Math.min(3, totalTokens / surfaceTokens)
+  const toolsTokens = estimateRequestToolsTokens(session)
+  const messageTotalTokens = Math.max(0, totalTokens - toolsTokens)
+  const scale = surfaceTokens > 0 && messageTotalTokens > surfaceTokens
+    ? Math.min(3, messageTotalTokens / surfaceTokens)
     : 1
   const calibratedNodeDelta = Math.round(uncompactedNodeTokens * scale) + incomingTokens
 
